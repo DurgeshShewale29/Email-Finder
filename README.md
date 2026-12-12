@@ -35,6 +35,20 @@ These platforms often block scrapers. Best workflow:
 
 You can also search with **name + company only** (no URL).
 
+## Result categories
+
+Results are split so company inboxes are never confused with a person:
+
+| Section | What it contains |
+|--------|-------------------|
+| **Personal** | Pattern guesses for the employee you looked up (`person@company`) |
+| **CEO** | Title inboxes (`ceo@`, …) plus named CEO pattern guesses if you enter a CEO name |
+| **HR** | Title inboxes (`hr@`, `people@`, …) plus named HR pattern guesses |
+| **Company** | Other role inboxes (`info@`, `sales@`, `careers@`, …) |
+| **Other** | Off-domain / unclassified emails |
+
+Optional form fields: **CEO name** and **HR name** generate full person@company pattern lists for those roles.
+
 ## Quick start
 
 ### Backend
