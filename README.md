@@ -22,7 +22,7 @@ Find emails and phone numbers from a **company website**, **LinkedIn profile**, 
 | `valid` | Mailbox confirmed (SMTP or API) and not catch-all |
 | `catch_all` | Domain accepts any mailbox; weaker confidence unless also found publicly |
 | `risky` | Deliverable but role-based (`info@`, `sales@`, …) |
-| `unknown` | Inconclusive |
+| `unknown` | Inconclusive (includes SMTP accept when catch-all status is unknown) |
 | `invalid` | Bad syntax, no MX, or rejected |
 
 ### LinkedIn / Instagram
@@ -42,8 +42,8 @@ Results are split so company inboxes are never confused with a person:
 | Section | What it contains |
 |--------|-------------------|
 | **Personal** | Pattern guesses for the employee you looked up (`person@company`) |
-| **CEO** | Title inboxes (`ceo@`, …) plus named CEO pattern guesses if you enter a CEO name |
-| **HR** | Title inboxes (`hr@`, `people@`, …) plus named HR pattern guesses |
+| **CEO** | Title inboxes (`ceo@`, `founder@`) plus named CEO pattern guesses if you enter a CEO name |
+| **HR** | Title inboxes (`hr@`, `humanresources@`, `talent@`) plus named HR pattern guesses |
 | **Company** | Other role inboxes (`info@`, `sales@`, `careers@`, …) |
 | **Other** | Off-domain / unclassified emails |
 
@@ -60,7 +60,8 @@ python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env
-uvicorn app.main:app --reload --port 8001
+# or: .\run.ps1
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8004
 ```
 
 ### Frontend
@@ -68,11 +69,33 @@ uvicorn app.main:app --reload --port 8001
 ```bash
 cd frontend
 npm install
+cp .env.example .env
 npm run dev
 ```
 
 - App: http://127.0.0.1:5173  
-- API docs: http://127.0.0.1:8001/docs  
+- API docs: http://127.0.0.1:8004/docs  
+- Health: http://127.0.0.1:8004/api/health  
+
+## Deploy (Render)
+
+Use `render.yaml` or create a **Web Service** with:
+
+- Root: `backend`
+- Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+
+Set at least:
+
+```env
+EMAIL_VERIFIER_PROVIDER=emailable
+EMAIL_VERIFIER_API_KEY=...
+TRUST_PROXY=true
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://your-frontend.example
+```
+
+Optional hardening: `API_ACCESS_KEY=...` then set matching `VITE_API_KEY` in the frontend.
+
+Point the UI with `VITE_API_BASE=https://your-api.onrender.com`.
 
 ## Optional API keys
 
@@ -84,10 +107,16 @@ EMAIL_VERIFIER_API_KEY=your_emailable_key
 
 # Optional but strong for company email discovery (50 free credits/month)
 HUNTER_API_KEY=your_hunter_key
+
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+API_ACCESS_KEY=
+TRUST_PROXY=false
 ```
 
 - Emailable / Abstract — mailbox verification when SMTP port 25 is blocked  
 - Hunter.io — domain search + person email finder (best for companies that hide emails on-site)  
+- `CORS_ORIGINS` — required for browser UI talking to a hosted API  
+- `API_ACCESS_KEY` — optional shared secret for `/api/find` and `/api/verify`  
 
 ### Discovery channels now used
 
@@ -108,6 +137,8 @@ HUNTER_API_KEY=your_hunter_key
 {
   "url": "https://linkedin.com/in/jane-doe",
   "full_name": "Jane Doe",
+  "ceo_name": "Alex Founder",
+  "hr_name": "Sam People",
   "company_name": "Acme Inc",
   "company_domain": "acme.com",
   "max_pages": 8,
@@ -116,7 +147,10 @@ HUNTER_API_KEY=your_hunter_key
 }
 ```
 
-`url` can be omitted if `full_name` + (`company_domain` or `company_name`) are provided.
+`url` can be omitted if `full_name` + (`company_domain` or `company_name`) are provided.  
+`ceo_name` / `hr_name` are optional.
+
+If `API_ACCESS_KEY` is set on the server, send header `X-API-Key: <key>` (or `Authorization: Bearer <key>`).
 
 ### `POST /api/verify`
 
@@ -126,6 +160,16 @@ HUNTER_API_KEY=your_hunter_key
   "check_smtp": true
 }
 ```
+
+### Limits (defaults)
+
+| Control | Default |
+|--------|---------|
+| `/api/find` rate limit | 10 / minute / IP |
+| `/api/verify` rate limit | 20 / minute / IP |
+| Max mailbox checks per find | 20 (`MAX_VERIFICATIONS_PER_FIND`) |
+
+On Render set `TRUST_PROXY=true` so rate limits use `X-Forwarded-For`.
 
 ## Responsible use
 
