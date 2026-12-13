@@ -3,7 +3,6 @@ import {
   AtSign,
   Copy,
   Globe2,
-  LoaderCircle,
   Phone,
   Search,
   ShieldCheck,
@@ -38,12 +37,12 @@ function ResultItem({ item }: { item: ContactHit }) {
     <li className="item">
       <div className="item-top">
         <div className="value">{item.value}</div>
-        <div className="meta">
+        <div className="item-actions">
           {item.status ? (
             <span className={`badge ${item.status}`}>{statusLabel(item.status)}</span>
           ) : null}
           <span className="confidence">{item.confidence.toFixed(0)}% confidence</span>
-          <button type="button" className="btn btn-ghost" onClick={copyValue}>
+          <button type="button" className="btn btn-ghost btn-compact" onClick={copyValue}>
             <Copy size={14} />
             {copied ? 'Copied' : 'Copy'}
           </button>
@@ -66,6 +65,52 @@ function ResultItem({ item }: { item: ContactHit }) {
         </ul>
       ) : null}
     </li>
+  )
+}
+
+function Spinner({ className = '' }: { className?: string }) {
+  return <span className={`spinner ${className}`.trim()} aria-hidden />
+}
+
+function ResultsSkeleton() {
+  return (
+    <section className="results results-skeleton" aria-busy="true" aria-live="polite">
+      <div className="summary">
+        <span className="skel skel-pill" />
+        <span className="skel skel-pill" />
+        <span className="skel skel-pill" />
+      </div>
+      <p className="status-line loading-status">
+        <Spinner />
+        Searching & verifying contacts… first Render request can take up to a minute.
+      </p>
+      {[0, 1, 2].map((section) => (
+        <div className="section" key={section}>
+          <div className="section-head">
+            <span className="skel skel-title" />
+            <span className="skel skel-pill" />
+          </div>
+          <ul className="list">
+            {[0, 1, 2].map((row) => (
+              <li className="item" key={row}>
+                <div className="item-top">
+                  <span className="skel skel-value" />
+                  <div className="item-actions">
+                    <span className="skel skel-badge" />
+                    <span className="skel skel-conf" />
+                    <span className="skel skel-btn" />
+                  </div>
+                </div>
+                <div className="meta">
+                  <span className="skel skel-pill" />
+                  <span className="skel skel-pill" />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
   )
 }
 
@@ -131,7 +176,7 @@ export default function App() {
           look up that person@company — company role inboxes are listed separately.
         </p>
         {health ? (
-          <div className="summary" style={{ marginTop: '0.75rem' }}>
+          <div className="summary">
             <span className="pill">api v{health.version}</span>
             <span className="pill">
               verifier: {health.api_verifier === 'none' ? 'local SMTP' : health.api_verifier}
@@ -144,12 +189,14 @@ export default function App() {
       </header>
 
       <section className="panel">
-        <form className="form-grid" onSubmit={onSubmit}>
+        <form className="form-grid" onSubmit={onSubmit} autoComplete="off">
           <div className="field">
             <label htmlFor="url">Website / LinkedIn / Instagram URL (optional if name + company)</label>
             <input
               id="url"
               type="text"
+              name="signalfind-url"
+              autoComplete="off"
               placeholder="https://company.com or linkedin.com/in/..."
               value={url}
               onChange={(e) => setUrl(e.target.value)}
@@ -170,6 +217,8 @@ export default function App() {
               <input
                 id="name"
                 type="text"
+                name="signalfind-person"
+                autoComplete="off"
                 placeholder="Durgesh Shewale"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
@@ -180,6 +229,8 @@ export default function App() {
               <input
                 id="domain"
                 type="text"
+                name="signalfind-domain"
+                autoComplete="off"
                 placeholder="finastra.com"
                 value={companyDomain}
                 onChange={(e) => setCompanyDomain(e.target.value)}
@@ -192,6 +243,8 @@ export default function App() {
             <input
               id="company"
               type="text"
+              name="signalfind-company"
+              autoComplete="off"
               placeholder="Finastra"
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
@@ -204,6 +257,8 @@ export default function App() {
               <input
                 id="ceo"
                 type="text"
+                name="signalfind-ceo"
+                autoComplete="off"
                 placeholder="e.g. Simon Paris"
                 value={ceoName}
                 onChange={(e) => setCeoName(e.target.value)}
@@ -214,6 +269,8 @@ export default function App() {
               <input
                 id="hr"
                 type="text"
+                name="signalfind-hr"
+                autoComplete="off"
                 placeholder="e.g. Jane Smith"
                 value={hrName}
                 onChange={(e) => setHrName(e.target.value)}
@@ -243,23 +300,24 @@ export default function App() {
               </label>
             </div>
             <div className="actions">
-              <button className="btn btn-primary" type="submit" disabled={loading || !canSubmit}>
-                {loading ? <LoaderCircle size={16} className="spin" /> : <Search size={16} />}
+              <button
+                className={`btn btn-primary${loading ? ' is-loading' : ''}`}
+                type="submit"
+                disabled={loading || !canSubmit}
+              >
+                {loading ? <Spinner className="spinner-on-primary" /> : <Search size={16} aria-hidden />}
                 {loading ? 'Finding…' : 'Find contacts'}
               </button>
             </div>
           </div>
         </form>
 
-        {loading ? (
-          <p className="status-line">
-            Crawling, searching public sources, generating candidates, verifying…
-          </p>
-        ) : null}
         {error ? <div className="error">{error}</div> : null}
       </section>
 
-      {result ? (
+      {loading ? <ResultsSkeleton /> : null}
+
+      {!loading && result ? (
         <section className="results">
           <div className="summary">
             {result.source_kind ? (
