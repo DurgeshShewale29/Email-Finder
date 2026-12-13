@@ -57,10 +57,10 @@ function ResultItem({ item }: { item: ContactHit }) {
           </span>
         ))}
       </div>
-      {item.notes.length > 0 ? (
+          {item.notes.length > 0 ? (
         <ul className="notes">
-          {item.notes.slice(0, 4).map((note) => (
-            <li key={note}>{note}</li>
+          {item.notes.slice(0, 4).map((note, index) => (
+            <li key={`${item.value}-note-${index}`}>{note}</li>
           ))}
         </ul>
       ) : null}
@@ -127,6 +127,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<FindResponse | null>(null)
   const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [healthError, setHealthError] = useState<string | null>(null)
 
   const inputKind = useMemo(() => detectInputKind(url), [url])
   const socialMode = inputKind === 'linkedin' || inputKind === 'instagram'
@@ -135,7 +136,14 @@ export default function App() {
     Boolean(fullName.trim() && (companyDomain.trim() || companyName.trim()))
 
   useEffect(() => {
-    void fetchHealth().then(setHealth)
+    void fetchHealth().then((data) => {
+      setHealth(data)
+      setHealthError(
+        data
+          ? null
+          : 'API unreachable — check Render URL / CORS / cold start, then refresh.',
+      )
+    })
   }, [])
 
   async function onSubmit(event: FormEvent) {
@@ -186,6 +194,7 @@ export default function App() {
             </span>
           </div>
         ) : null}
+        {healthError ? <div className="error">{healthError}</div> : null}
       </header>
 
       <section className="panel">
