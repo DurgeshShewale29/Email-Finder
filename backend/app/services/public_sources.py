@@ -149,6 +149,34 @@ async def discover_public_contacts(
         return hit
 
     queries: list[str] = []
+    # Person@company queries first — otherwise domain-only queries fill the cap
+    # and named-person discovery never runs.
+    if domain and person_name:
+        first = person_name.strip().split()[0] if person_name.strip() else ""
+        last = (
+            person_name.strip().split()[-1]
+            if len(person_name.strip().split()) >= 2
+            else ""
+        )
+        queries.extend(
+            [
+                f'"{person_name}" "@{domain}"',
+                f'"{person_name}" {domain} (email OR contact OR mailto)',
+                f'"{person_name}" site:{domain}',
+                f'"{person_name}" "{domain}" email',
+                f'"{person_name}" filetype:pdf "@{domain}"',
+                f'site:github.com "{person_name}" "@{domain}"',
+            ]
+        )
+        if first and last:
+            queries.extend(
+                [
+                    f'"{first}.{last}@{domain}"',
+                    f'"{first}{last}@{domain}"',
+                    f'"{first[0]}{last}@{domain}"',
+                    f'"{person_name}" "{first}.{last}@"',
+                ]
+            )
     if domain:
         queries.extend(
             [
@@ -157,26 +185,18 @@ async def discover_public_contacts(
                 f'site:{domain} (email OR contact OR mailto)',
                 f'"@{domain}" (press OR media OR careers OR contact)',
                 f'site:github.com "@{domain}"',
-                f'site:linkedin.com "@{domain}"',
                 f'filetype:pdf "@{domain}"',
                 f'contact email "@{domain}"',
             ]
         )
-        if person_name:
-            queries.extend(
-                [
-                    f'"{person_name}" "@{domain}"',
-                    f'"{person_name}" {domain} (email OR contact)',
-                    f'"{person_name}" site:{domain}',
-                ]
-            )
-        if company_name:
+        if company_name and not person_name:
             queries.append(f'"{company_name}" "@{domain}" email')
     elif person_name and company_name:
         queries.extend(
             [
                 f'"{person_name}" "{company_name}" email',
                 f'"{person_name}" "{company_name}" contact',
+                f'"{person_name}" "{company_name}" "@"',
             ]
         )
     elif company_name:
@@ -185,21 +205,39 @@ async def discover_public_contacts(
     if not queries:
         return hit
 
+    # Deeper when we have a named person to find
+    query_cap = 14 if person_name else 8
+    page_cap = (
+        max(settings.public_search_max_results, 16)
+        if person_name
+        else settings.public_search_max_results
+    )
+
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml",
     }
 
     async with httpx.AsyncClient(headers=headers, timeout=15.0) as client:
-        # Suggest domain if missing
+        # Suggest domain if missing — then prepend person@domain queries
         if not domain and company_name:
             suggested = await suggest_company_domain(company_name)
             if suggested:
                 hit.suggested_domain = suggested
                 domain = suggested
-                queries.insert(0, f'"@{domain}"')
+                extra: list[str] = []
+                if person_name:
+                    extra.extend(
+                        [
+                            f'"{person_name}" "@{domain}"',
+                            f'"{person_name}" {domain} (email OR contact)',
+                            f'"{person_name}" site:{domain}',
+                        ]
+                    )
+                extra.append(f'"@{domain}"')
+                queries = extra + queries
 
-        search_jobs = [_ddg_search(client, q) for q in queries[:8]]
+        search_jobs = [_ddg_search(client, q) for q in queries[:query_cap]]
         search_results = await asyncio.gather(*search_jobs)
 
         seen_urls: set[str] = set()
@@ -226,7 +264,26 @@ async def discover_public_contacts(
                     ranked_urls.append(link)
                 seen_urls.add(key)
 
-        fetch_urls = ranked_urls[: settings.public_search_max_results]
+        # Prefer pages that mention the person in the URL/path when possible
+        if person_name:
+            tokens = [
+                t.lower()
+                for t in re.split(r"\W+", person_name)
+                if len(t) >= 3
+            ]
+
+            def _person_rank(u: str) -> int:
+                low = u.lower()
+                return sum(1 for t in tokens if t in low)
+
+            ranked_urls.sort(
+                key=lambda u: (
+                    0 if domain and registrable_domain(u) == domain else 1,
+                    -_person_rank(u),
+                )
+            )
+
+        fetch_urls = ranked_urls[:page_cap]
         pages = await asyncio.gather(*(_fetch_and_extract(client, u) for u in fetch_urls))
         for url, (emails, phones) in zip(fetch_urls, pages, strict=False):
             hit.pages.append(url)

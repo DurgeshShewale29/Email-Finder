@@ -24,6 +24,24 @@ function detectInputKind(url: string): 'linkedin' | 'instagram' | 'website' | 'e
   return 'website'
 }
 
+/** Turn https://www.xoriant.com/ into xoriant.com for the domain field. */
+function normalizeDomainInput(value: string): string {
+  const raw = value.trim()
+  if (!raw) return ''
+  try {
+    const withScheme = raw.includes('://') ? raw : `https://${raw}`
+    const host = new URL(withScheme).hostname.toLowerCase()
+    return host.replace(/^www\./, '')
+  } catch {
+    return raw
+      .replace(/^https?:\/\//i, '')
+      .replace(/^www\./i, '')
+      .split('/')[0]
+      .split('?')[0]
+      .toLowerCase()
+  }
+}
+
 function ResultItem({ item }: { item: ContactHit }) {
   const [copied, setCopied] = useState(false)
 
@@ -57,13 +75,6 @@ function ResultItem({ item }: { item: ContactHit }) {
           </span>
         ))}
       </div>
-          {item.notes.length > 0 ? (
-        <ul className="notes">
-          {item.notes.slice(0, 4).map((note, index) => (
-            <li key={`${item.value}-note-${index}`}>{note}</li>
-          ))}
-        </ul>
-      ) : null}
     </li>
   )
 }
@@ -152,17 +163,21 @@ export default function App() {
     setLoading(true)
     setResult(null)
     try {
+      const domain = normalizeDomainInput(companyDomain)
       const data = await findContacts({
         url: url.trim() || undefined,
         full_name: fullName.trim() || undefined,
         ceo_name: ceoName.trim() || undefined,
         hr_name: hrName.trim() || undefined,
         company_name: companyName.trim() || undefined,
-        company_domain: companyDomain.trim() || undefined,
+        company_domain: domain || undefined,
         max_pages: 8,
         verify_smtp: verifySmtp,
         public_search: publicSearch,
       })
+      if (domain && domain !== companyDomain.trim()) {
+        setCompanyDomain(domain)
+      }
       setResult(data)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong')
@@ -351,17 +366,6 @@ export default function App() {
           </div>
 
           {result.summary ? <p className="status-line">{result.summary}</p> : null}
-
-          {result.warnings.length > 0 ? (
-            <div className="warnings">
-              <h3>Notes</h3>
-              <ul>
-                {result.warnings.map((w) => (
-                  <li key={w}>{w}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
 
           <div className="section">
             <div className="section-head">

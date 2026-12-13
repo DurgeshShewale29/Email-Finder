@@ -150,9 +150,8 @@ async def discover_rdap_whois(domain: str) -> ExtraHit:
                 text = response.text
                 for email in extract_emails_from_html(text):
                     _add(hit.emails, email, f"rdap:{url}")
-                for phone in extract_phones_from_html(text):
-                    _add(hit.phones, phone, f"rdap:{url}")
-                if hit.emails or hit.phones:
+                # Skip RDAP phones — almost always registrar/privacy contacts
+                if hit.emails:
                     break
             except httpx.HTTPError as exc:
                 hit.warnings.append(f"RDAP lookup failed: {exc}")

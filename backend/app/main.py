@@ -133,6 +133,18 @@ async def health() -> HealthResponse:
     )
 
 
+@app.get("/api/suggest-domain")
+async def suggest_domain(q: str = "") -> dict[str, str | None]:
+    """Resolve a company name (e.g. Xoriant) to a mail domain (xoriant.com)."""
+    query = (q or "").strip()
+    if not query or len(query) < 2:
+        raise HTTPException(status_code=400, detail="q is required")
+    from app.services.public_sources import suggest_company_domain
+
+    domain = await suggest_company_domain(query)
+    return {"query": query, "domain": domain}
+
+
 @app.post("/api/find", response_model=FindResponse)
 async def find(payload: FindRequest) -> FindResponse:
     try:

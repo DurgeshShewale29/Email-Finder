@@ -42,13 +42,17 @@ def generate_email_candidates(full_name: str, domain: str) -> list[tuple[str, st
             (f"{f}{l}@{domain}", "firstlast"),
             (f"{fi}{l}@{domain}", "flast"),
             (f"{f}.{li}@{domain}", "first.l"),
+            (f"{fi}.{l}@{domain}", "f.last"),
             (f"{f}_{l}@{domain}", "first_last"),
             (f"{f}-{l}@{domain}", "first-last"),
             (f"{l}.{f}@{domain}", "last.first"),
             (f"{l}{fi}@{domain}", "lastf"),
-            (f"{fi}.{l}@{domain}", "f.last"),
+            (f"{l}_{f}@{domain}", "last_first"),
+            (f"{fi}_{l}@{domain}", "f_last"),
             (f"{f}@{domain}", "first"),
             (f"{l}@{domain}", "last"),
+            (f"{f}{li}@{domain}", "firstl"),
+            (f"{l}.{fi}@{domain}", "last.f"),
         ]
     else:
         ordered = [(f"{f}@{domain}", "first")]
@@ -80,16 +84,21 @@ def infer_domain_pattern(known_emails: list[str], domain: str) -> str | None:
         "first.last": 0,
         "firstlast": 0,
         "flast": 0,
+        "f.last": 0,
         "first": 0,
     }
     for email in samples:
         local = email.split("@", 1)[0]
         if "." in local:
-            scores["first.last"] += 1
+            parts = local.split(".")
+            if len(parts) == 2 and len(parts[0]) == 1 and parts[1].isalpha():
+                scores["f.last"] += 1
+            else:
+                scores["first.last"] += 1
+        elif local.isalpha() and len(local) <= 2:
+            scores["flast"] += 1
         elif local.isalpha() and len(local) > 8:
             scores["firstlast"] += 1
-        elif len(local) <= 2:
-            scores["flast"] += 1
         else:
             scores["first"] += 1
 
@@ -107,3 +116,22 @@ def prefer_pattern(
     preferred_hits = [c for c in candidates if c[1] == preferred]
     others = [c for c in candidates if c[1] != preferred]
     return preferred_hits + others
+
+
+def email_matches_person(email: str, person_name: str | None) -> bool:
+    """True only if the address matches a generated pattern for that person.
+
+    Avoids false positives from raw substring checks (e.g. \"ed\" in media@,
+    or shared last names on unrelated colleagues).
+    """
+    if not person_name or "@" not in (email or ""):
+        return False
+    email = email.lower().strip()
+    local, domain = email.split("@", 1)
+    local = local.split("+", 1)[0]
+    if not domain or not local:
+        return False
+    for candidate, _pattern in generate_email_candidates(person_name, domain):
+        if candidate == email or candidate.split("@", 1)[0] == local:
+            return True
+    return False

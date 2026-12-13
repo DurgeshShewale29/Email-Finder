@@ -87,12 +87,15 @@ async def parse_linkedin(url: str) -> SocialProfile:
             error
             or "LinkedIn blocked the public fetch. Paste the person's name and company website for pattern + SMTP verification."
         )
-        # Best-effort parse of URL slug as name
+        # Best-effort parse of URL slug as name (strip trailing LinkedIn id)
         path = urlparse(url).path.strip("/").split("/")
         if len(path) >= 2 and path[0] in ("in", "pub"):
-            slug = path[1].replace("-", " ").strip()
-            if slug and not slug.isdigit():
-                profile.display_name = " ".join(p.capitalize() for p in slug.split())
+            segments = [s for s in path[1].split("-") if s]
+            # LinkedIn often appends an alphanumeric id: rinki-kumari-1b6937215
+            if len(segments) >= 2 and re.fullmatch(r"[a-z0-9]{5,}", segments[-1], re.I):
+                segments = segments[:-1]
+            if segments and not (len(segments) == 1 and segments[0].isdigit()):
+                profile.display_name = " ".join(p.capitalize() for p in segments)
                 profile.warnings.append(
                     f"Inferred name from LinkedIn URL slug: {profile.display_name}"
                 )

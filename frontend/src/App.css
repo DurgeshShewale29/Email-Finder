@@ -402,24 +402,6 @@
   font-size: 0.85rem;
 }
 
-.warnings {
-  color: var(--warn);
-  background: rgba(245, 158, 11, 0.08);
-  border: 1px solid rgba(245, 158, 11, 0.25);
-  border-radius: 0.85rem;
-  padding: 0.85rem 1rem;
-}
-
-.warnings h3 {
-  margin: 0 0 0.4rem;
-  font-size: 0.95rem;
-}
-
-.warnings ul {
-  margin: 0;
-  padding-left: 1.1rem;
-}
-
 .empty {
   padding: 1.25rem;
   color: var(--muted);

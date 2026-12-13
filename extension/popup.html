@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Email Finder</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        Email Finder
+      </div>
+      <p class="tagline">Find person @ company emails</p>
+      <div id="health" class="summary"></div>
+    </header>
+
+    <form id="find-form" class="form" autocomplete="off">
+      <label>
+        Person name
+        <input id="fullName" type="text" placeholder="Durgesh Shewale" required />
+      </label>
+      <label>
+        Company domain
+        <input id="companyDomain" type="text" placeholder="finastra.com" required />
+      </label>
+      <label>
+        Company name (optional)
+        <input id="companyName" type="text" placeholder="Finastra" />
+      </label>
+      <div class="row">
+        <label>
+          CEO name (optional)
+          <input id="ceoName" type="text" placeholder="Simon Paris" />
+        </label>
+        <label>
+          HR name (optional)
+          <input id="hrName" type="text" placeholder="Jane Smith" />
+        </label>
+      </div>
+      <label>
+        Profile / website URL (optional)
+        <input id="url" type="text" placeholder="https://linkedin.com/in/..." />
+      </label>
+
+      <div class="toggles">
+        <label class="toggle">
+          <input id="verifySmtp" type="checkbox" checked />
+          Verify mailboxes
+        </label>
+        <label class="toggle">
+          <input id="publicSearch" type="checkbox" checked />
+          Public search
+        </label>
+      </div>
+
+      <div class="btn-row">
+        <button id="submit" class="btn" type="submit">
+          <span id="spinner" class="spinner hidden" aria-hidden="true"></span>
+          <span id="submit-label">Find contacts</span>
+        </button>
+        <button id="clear-form" class="btn btn-ghost" type="button">Clear form</button>
+      </div>
+    </form>
+
+    <p id="status" class="status hidden"></p>
+    <p id="error" class="error hidden"></p>
+    <div id="results" class="results"></div>
+
+    <details class="settings">
+      <summary>Settings</summary>
+      <label>
+        API base URL
+        <input id="apiBase" type="text" />
+      </label>
+      <label>
+        API key (optional)
+        <input id="apiKey" type="password" placeholder="If API_ACCESS_KEY is set on server" />
+      </label>
+      <button id="save-settings" class="btn btn-ghost" type="button">Save settings</button>
+    </details>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

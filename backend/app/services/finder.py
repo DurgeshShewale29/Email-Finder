@@ -23,10 +23,10 @@ from app.services.extra_sources import (
     role_email_candidates,
 )
 from app.services.patterns import (
+    email_matches_person,
     generate_email_candidates,
     infer_domain_pattern,
     prefer_pattern,
-    split_name,
 )
 from app.services.public_sources import discover_public_contacts, suggest_company_domain
 from app.services.social import (
@@ -70,25 +70,27 @@ def _classify_email_kind(
     source_types: list[SourceType],
     existing_kind: str | None = None,
 ) -> str:
-    if existing_kind in {"personal", "ceo", "hr"}:
-        return existing_kind
     if _is_noisy_whois_email(email):
         return "other"
     local = email.split("@", 1)[0]
+    # Exact pattern match for the lookup person (not raw substring)
+    if person_name and email_matches_person(email, person_name):
+        return "personal"
+    if existing_kind == "personal":
+        return "personal"
     title_kind = _title_kind_for_local(local)
     if title_kind:
         return title_kind
+    if existing_kind in {"ceo", "hr"}:
+        return existing_kind
     if SourceType.ROLE in source_types or is_role_email(email):
         return "company"
+    if SourceType.PATTERN in source_types and person_name:
+        # Pattern rows are generated for a named person
+        return "personal"
     if SourceType.PATTERN in source_types:
         return "personal"
     if domain and email_matches_domain(email, domain) and person_name:
-        first, last, _ = split_name(person_name)
-        tokens = [t for t in (first, last) if t]
-        if tokens and any(t in local for t in tokens):
-            return "personal"
-        if is_role_email(email):
-            return "company"
         return "company"
     if domain and email_matches_domain(email, domain):
         return "company"
@@ -214,8 +216,11 @@ def _upsert_email(
             _merge_sources(hit, source, source_type)
         if pattern and not hit.pattern:
             hit.pattern = pattern
-        if kind and hit.kind == "other":
-            hit.kind = kind  # type: ignore[assignment]
+        if kind:
+            # Allow upgrades toward personal; never demote personal to company/ceo
+            rank = {"other": 0, "company": 1, "ceo": 2, "hr": 2, "personal": 3}
+            if rank.get(kind, 0) >= rank.get(hit.kind, 0):
+                hit.kind = kind  # type: ignore[assignment]
         for note in notes or []:
             if note not in hit.notes:
                 hit.notes.append(note)
@@ -240,20 +245,44 @@ def _upsert_phone(
     confidence: float,
     sources: list[str],
     source_type: SourceType,
+    notes: list[str] | None = None,
+    kind: str = "other",
 ) -> None:
+    # Never invent phones — only store numbers extracted from real sources
+    if source_type == SourceType.WHOIS:
+        return
     if phone in phone_map:
         hit = phone_map[phone]
         hit.confidence = max(hit.confidence, confidence)
         for source in sources:
             _merge_sources(hit, source, source_type)
+        for note in notes or []:
+            if note not in hit.notes:
+                hit.notes.append(note)
         return
     phone_map[phone] = ContactHit(
         value=phone,
         type="phone",
         confidence=confidence,
+        kind=kind,  # type: ignore[arg-type]
         sources=list(sources),
         source_types=[source_type],
+        notes=list(notes or []),
     )
+
+
+def _phone_tied_to_person(hit: ContactHit, person_name: str | None) -> bool:
+    """Phones are high-risk if wrong — only keep strong person associations."""
+    if not person_name:
+        return True
+    if SourceType.LINKEDIN in hit.source_types or SourceType.INSTAGRAM in hit.source_types:
+        return True
+    tokens = [t.lower() for t in person_name.split() if len(t) >= 3]
+    if not tokens:
+        return False
+    blob = " ".join(hit.sources + hit.notes).lower()
+    # Require the person's name tokens in the source URL/note (not just company site)
+    return all(t in blob for t in tokens[:2]) if len(tokens) >= 2 else tokens[0] in blob
 
 
 def _apply_verification(hit: ContactHit, verified) -> None:
@@ -268,6 +297,25 @@ def _apply_verification(hit: ContactHit, verified) -> None:
         hit.status = VerificationStatus.RISKY
 
 
+def normalize_company_domain(value: str | None) -> str | None:
+    """Accept bare domains or full URLs; return mail domain like xoriant.com."""
+    if not value or not str(value).strip():
+        return None
+    raw = str(value).strip().lstrip("@")
+    extracted = registrable_domain(raw)
+    if extracted:
+        return extracted.lower()
+    cleaned = raw.lower()
+    for prefix in ("https://", "http://"):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+    cleaned = cleaned.split("/")[0].split("?")[0].split("#")[0]
+    if cleaned.startswith("www."):
+        cleaned = cleaned[4:]
+    cleaned = cleaned.strip(".")
+    return cleaned or None
+
+
 async def find_contacts(payload: FindRequest) -> FindResponse:
     settings = get_settings()
     url = normalize_url(payload.url) if payload.url and payload.url.strip() else None
@@ -276,11 +324,24 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
     pages_scanned: list[str] = []
     person_name = payload.full_name.strip() if payload.full_name else None
     company_name = payload.company_name.strip() if payload.company_name else None
-    domain = (
-        payload.company_domain.lower().strip().lstrip("@")
-        if payload.company_domain
-        else None
-    )
+    raw_domain_input = payload.company_domain.strip() if payload.company_domain else None
+    domain = normalize_company_domain(raw_domain_input)
+    if raw_domain_input and domain and raw_domain_input.lower().strip() != domain:
+        warnings.append(
+            f"Normalized company domain from '{raw_domain_input}' to '{domain}'."
+        )
+    # If user pasted a website URL into the domain field, also crawl it
+    if (
+        not url
+        and raw_domain_input
+        and (
+            "://" in raw_domain_input
+            or raw_domain_input.lower().startswith("www.")
+            or "/" in raw_domain_input
+        )
+    ):
+        url = normalize_url(raw_domain_input)
+        source = detect_source(url) if url else source
     if domain and not is_company_mail_domain(domain):
         warnings.append(
             f"Provided domain '{domain}' looks like a social/consumer host — results may be wrong."
@@ -328,9 +389,11 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 _upsert_phone(
                     phone_map,
                     phone,
-                    confidence=65.0,
+                    confidence=70.0,
                     sources=[profile.url],
                     source_type=social_type,
+                    kind="personal",
+                    notes=["Extracted from public profile"],
                 )
 
             if profile.website:
@@ -350,12 +413,17 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                         notes=["Found on linked company website"],
                     )
                 for phone, sources in crawl.phones.items():
+                    # Company-site phones are not the LinkedIn person — skip on person lookup
+                    if person_name:
+                        continue
                     _upsert_phone(
                         phone_map,
                         phone,
                         confidence=75.0,
                         sources=sources,
                         source_type=SourceType.WEBSITE,
+                        kind="company",
+                        notes=["Found on company website"],
                     )
 
     # --- Website path ---
@@ -375,12 +443,16 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 notes=["Found on company website"],
             )
         for phone, sources in crawl.phones.items():
+            if person_name:
+                continue
             _upsert_phone(
                 phone_map,
                 phone,
                 confidence=78.0,
                 sources=sources,
                 source_type=SourceType.WEBSITE,
+                kind="company",
+                notes=["Found on company website"],
             )
 
     # --- Manual / name+company path ---
@@ -438,9 +510,10 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
             _upsert_phone(
                 phone_map,
                 phone,
-                confidence=70.0,
+                confidence=62.0,
                 sources=sources,
                 source_type=SourceType.PUBLIC_SEARCH,
+                notes=["Found via public web search"],
             )
 
     # --- Extra discovery channels (WHOIS/RDAP, sitemap/PDF, Hunter, role inboxes) ---
@@ -457,14 +530,8 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                     source_type=SourceType.WHOIS,
                     notes=["Found via RDAP/WHOIS"],
                 )
-            for phone, sources in whois_hit.phones.items():
-                _upsert_phone(
-                    phone_map,
-                    phone,
-                    confidence=65.0,
-                    sources=sources,
-                    source_type=SourceType.WHOIS,
-                )
+            # Never add WHOIS/RDAP phones — they are registrar/privacy contacts,
+            # not the person or a reliable company direct line.
 
         if settings.sitemap_scan:
             seed_for_sitemap = url if source == "website" and url else f"https://{domain}"
@@ -485,12 +552,16 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                     notes=["Found via sitemap/PDF/press crawl"],
                 )
             for phone, sources in sitemap_hit.phones.items():
+                if person_name:
+                    continue
                 _upsert_phone(
                     phone_map,
                     phone,
                     confidence=70.0,
                     sources=sources,
                     source_type=SourceType.SITEMAP,
+                    kind="company",
+                    notes=["Found via sitemap/PDF crawl"],
                 )
 
         hunter_hit = await discover_hunter(domain=domain, full_name=person_name)
@@ -500,6 +571,11 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
             same_domain = email_matches_domain(email, domain)
             if same_domain:
                 page_emails.add(email)
+            kind_hint = (
+                "personal"
+                if person_name and email_matches_person(email, person_name)
+                else None
+            )
             _upsert_email(
                 email_map,
                 email,
@@ -507,37 +583,46 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 sources=sources,
                 source_type=SourceType.HUNTER,
                 notes=["Found via Hunter.io"],
+                kind=kind_hint,
             )
 
-        if settings.role_email_probe:
-            # Prefer CEO/HR title inboxes first, then other company roles
-            for email, pattern, title_kind in ceo_hr_title_candidates(domain):
-                _upsert_email(
-                    email_map,
-                    email,
-                    confidence=52.0,
-                    sources=["role-guess"],
-                    source_type=SourceType.ROLE,
-                    pattern=pattern,
-                    kind=title_kind,
-                    notes=[
-                        f"{title_kind.upper()} title inbox guess "
-                        "(not a named person unless matched elsewhere)"
-                    ],
-                )
-            for email, pattern in role_email_candidates(domain):
-                if email in email_map:
-                    continue
-                _upsert_email(
-                    email_map,
-                    email,
-                    confidence=48.0,
-                    sources=["role-guess"],
-                    source_type=SourceType.ROLE,
-                    pattern=pattern,
-                    kind="company",
-                    notes=["Company role inbox (not a personal employee email)"],
-                )
+    # Crawl company site when we have a mail domain but only came via LinkedIn/manual
+    if (
+        domain
+        and is_company_mail_domain(domain)
+        and not any(p for p in pages_scanned if domain in p.lower())
+    ):
+        crawl = await crawl_website(f"https://{domain}", max_pages=min(payload.max_pages, 6))
+        pages_scanned.extend(p.url for p in crawl.pages if not p.error)
+        warnings.extend(crawl.warnings)
+        for email, sources in crawl.emails.items():
+            page_emails.add(email)
+            kind_hint = (
+                "personal"
+                if person_name and email_matches_person(email, person_name)
+                else None
+            )
+            _upsert_email(
+                email_map,
+                email,
+                confidence=82.0,
+                sources=sources,
+                source_type=SourceType.WEBSITE,
+                notes=["Found on company website"],
+                kind=kind_hint,
+            )
+        for phone, sources in crawl.phones.items():
+            if person_name:
+                continue
+            _upsert_phone(
+                phone_map,
+                phone,
+                confidence=75.0,
+                sources=sources,
+                source_type=SourceType.WEBSITE,
+                kind="company",
+                notes=["Found on company website"],
+            )
 
     ceo_name = payload.ceo_name.strip() if payload.ceo_name else None
     hr_name = payload.hr_name.strip() if payload.hr_name else None
@@ -546,9 +631,12 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
         "used": 0,
         "max": max(1, settings.max_verifications_per_find),
     }
+    # Spend most of the budget on the named person, not title inboxes
     max_pattern_verify = max(1, settings.max_pattern_verify)
+    if person_name:
+        max_pattern_verify = max(max_pattern_verify, 12)
 
-    # --- Pattern generation for personal + named CEO/HR emails ---
+    # --- Pattern generation for personal FIRST, then optional named CEO/HR ---
     preferred: str | None = None
     if domain and is_company_mail_domain(domain):
         known = [e for e in page_emails if email_matches_domain(e, domain)]
@@ -558,12 +646,37 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
         candidates = prefer_pattern(
             generate_email_candidates(person_name, domain), preferred
         )
-        # List ALL common patterns; verify only the top ranks to save API credits
+        # List ALL common patterns; verify top ranks deeply for person@company
         for rank, (email, pattern) in enumerate(candidates):
+            personal_note = f"Personal candidate for {person_name} at {domain}"
             if email in email_map:
-                email_map[email].pattern = email_map[email].pattern or pattern
-                if SourceType.PATTERN not in email_map[email].source_types:
-                    email_map[email].source_types.append(SourceType.PATTERN)
+                hit = email_map[email]
+                hit.pattern = hit.pattern or pattern
+                if SourceType.PATTERN not in hit.source_types:
+                    hit.source_types.append(SourceType.PATTERN)
+                # Always mark as personal when it matches the lookup person
+                if hit.kind in {"other", "company", "ceo", "hr"}:
+                    hit.kind = "personal"  # type: ignore[assignment]
+                elif hit.kind != "personal":
+                    hit.kind = "personal"  # type: ignore[assignment]
+                if personal_note not in hit.notes:
+                    hit.notes.append(personal_note)
+                # Verify existing discovery hits that were never checked
+                if (
+                    payload.verify_smtp
+                    and hit.status is None
+                    and rank < max_pattern_verify
+                ):
+                    verified = await _verify_with_budget(
+                        email,
+                        budget=verify_budget,
+                        found_on_page=email in page_emails,
+                        pattern_rank=rank,
+                        public_sources=public_email_sources.get(email, 0),
+                    )
+                    if verified is not None:
+                        _apply_verification(hit, verified)
+                        hit.kind = "personal"  # type: ignore[assignment]
                 continue
 
             found_on_page = email in page_emails
@@ -588,8 +701,7 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                     sources=["pattern-inference"],
                     source_types=[SourceType.PATTERN],
                     pattern=pattern,
-                    notes=verified.notes
-                    + [f"Personal candidate for {person_name} at {domain}"],
+                    notes=verified.notes + [personal_note],
                 )
             else:
                 base = 58.0 - rank * 3.5
@@ -597,7 +709,7 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                     base += 12.0
                 if found_on_page:
                     base += 20.0
-                notes = [f"Personal candidate for {person_name} at {domain}"]
+                notes = [personal_note]
                 if payload.verify_smtp and (
                     rank >= max_pattern_verify
                     or verify_budget["used"] >= verify_budget["max"]
@@ -636,6 +748,7 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
         )
 
     if domain and is_company_mail_domain(domain):
+        # Named CEO/HR only when the user explicitly provided those fields
         if ceo_name:
             await _add_named_role_patterns(
                 email_map=email_map,
@@ -648,7 +761,7 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 public_email_sources=public_email_sources,
                 verify_smtp=payload.verify_smtp,
                 budget=verify_budget,
-                max_pattern_verify=max_pattern_verify,
+                max_pattern_verify=min(max_pattern_verify, 6),
             )
         if hr_name:
             await _add_named_role_patterns(
@@ -662,10 +775,41 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 public_email_sources=public_email_sources,
                 verify_smtp=payload.verify_smtp,
                 budget=verify_budget,
-                max_pattern_verify=max_pattern_verify,
+                max_pattern_verify=min(max_pattern_verify, 6),
             )
 
-    # --- Verify discovered emails (skip already-verified patterns) ---
+        # Blind role guesses (ceo@, hr@, info@, talent@, …) only for company-wide
+        # lookups. Person@company searches stay focused on the named employee.
+        if settings.role_email_probe and not person_name:
+            for email, pattern, title_kind in ceo_hr_title_candidates(domain):
+                _upsert_email(
+                    email_map,
+                    email,
+                    confidence=52.0,
+                    sources=["role-guess"],
+                    source_type=SourceType.ROLE,
+                    pattern=pattern,
+                    kind=title_kind,
+                    notes=[
+                        f"{title_kind.upper()} title inbox guess "
+                        "(not a named person unless matched elsewhere)"
+                    ],
+                )
+            for email, pattern in role_email_candidates(domain):
+                if email in email_map:
+                    continue
+                _upsert_email(
+                    email_map,
+                    email,
+                    confidence=48.0,
+                    sources=["role-guess"],
+                    source_type=SourceType.ROLE,
+                    pattern=pattern,
+                    kind="company",
+                    notes=["Company role inbox (not a personal employee email)"],
+                )
+
+    # --- Verify remaining discovered emails (personal first) ---
     if payload.verify_smtp:
         verify_role_locals = {
             "info",
@@ -676,15 +820,32 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
             "sales",
             "support",
         } | set(CEO_TITLE_LOCALS) | set(HR_TITLE_LOCALS)
-        for email, hit in list(email_map.items()):
-            # Skip pattern rows that already have a verification outcome.
-            # UNKNOWN from the "listed but not verified" lower-rank path still skips.
-            if (
-                SourceType.PATTERN in hit.source_types
-                and hit.status is not None
-            ):
-                continue
-            # Verify CEO/HR title inboxes + common company roles; skip obscure roles
+
+        pending = [
+            (email, hit)
+            for email, hit in email_map.items()
+            if not (
+                SourceType.PATTERN in hit.source_types and hit.status is not None
+            )
+        ]
+        # Personal hits first so verification budget isn't eaten by role/company noise
+        pending.sort(
+            key=lambda item: (
+                0
+                if item[1].kind == "personal"
+                or email_matches_person(item[0], person_name)
+                else 1,
+                0 if email_matches_domain(item[0], domain or "") else 1,
+                -item[1].confidence,
+            )
+        )
+
+        for email, hit in pending:
+            # Person lookup: verify personal (+ pattern matches); skip role/company noise
+            if person_name and hit.kind in {"ceo", "hr", "company"}:
+                if not email_matches_person(email, person_name):
+                    continue
+                hit.kind = "personal"  # type: ignore[assignment]
             if SourceType.ROLE in hit.source_types:
                 if hit.kind not in {"ceo", "hr"}:
                     local = email.split("@", 1)[0].split("+", 1)[0]
@@ -753,7 +914,21 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
         and e not in hr_emails
     ]
     other_emails = [e for e in emails if e.kind == "other"]
+
+    # Phones: never guess; drop WHOIS/registrar noise; for person lookups only keep
+    # numbers strongly tied to that person (wrong phone is worse than no phone).
+    for phone, hit in list(phone_map.items()):
+        if SourceType.WHOIS in hit.source_types and len(hit.source_types) == 1:
+            del phone_map[phone]
+            continue
+        if person_name and not _phone_tied_to_person(hit, person_name):
+            del phone_map[phone]
     phones = sorted(phone_map.values(), key=lambda c: (-c.confidence, c.value))
+    if person_name and not phones:
+        warnings.append(
+            "No phone number confidently tied to this person. "
+            "We do not guess or show registrar/company switchboard numbers."
+        )
 
     valid_personal = sum(
         1 for e in personal_emails if e.status == VerificationStatus.VALID

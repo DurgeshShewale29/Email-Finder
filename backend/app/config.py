@@ -38,8 +38,8 @@ class Settings(BaseModel):
     rate_limit_find: int = 10
     rate_limit_verify: int = 20
     rate_limit_window_sec: int = 60
-    max_verifications_per_find: int = 20
-    max_pattern_verify: int = 6
+    max_verifications_per_find: int = 28
+    max_pattern_verify: int = 12
 
 
 def get_settings() -> Settings:
@@ -70,6 +70,6 @@ def get_settings() -> Settings:
         rate_limit_find=int(os.getenv("RATE_LIMIT_FIND", "10")),
         rate_limit_verify=int(os.getenv("RATE_LIMIT_VERIFY", "20")),
         rate_limit_window_sec=int(os.getenv("RATE_LIMIT_WINDOW_SEC", "60")),
-        max_verifications_per_find=int(os.getenv("MAX_VERIFICATIONS_PER_FIND", "20")),
-        max_pattern_verify=int(os.getenv("MAX_PATTERN_VERIFY", "6")),
+        max_verifications_per_find=int(os.getenv("MAX_VERIFICATIONS_PER_FIND", "28")),
+        max_pattern_verify=int(os.getenv("MAX_PATTERN_VERIFY", "12")),
     )
