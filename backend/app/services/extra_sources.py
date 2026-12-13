@@ -51,8 +51,9 @@ ROLE_LOCALS = (
     "ir",
 )
 
-CEO_TITLE_LOCALS = ("ceo", "chief", "executive", "founder", "cofounder")
-HR_TITLE_LOCALS = ("hr", "humanresources", "people", "peopleops", "talent", "recruiting")
+# Keep title guesses tight — noisy locals stay in ROLE_LOCALS as company inboxes
+CEO_TITLE_LOCALS = ("ceo", "founder")
+HR_TITLE_LOCALS = ("hr", "humanresources", "talent")
 
 
 def ceo_hr_title_candidates(domain: str) -> list[tuple[str, str, str]]:
@@ -135,8 +136,13 @@ async def discover_rdap_whois(domain: str) -> ExtraHit:
         f"https://rdap.verisign.com/com/v1/domain/{domain}",
     ]
     headers = {"User-Agent": USER_AGENT, "Accept": "application/rdap+json, application/json"}
-    async with httpx.AsyncClient(headers=headers, timeout=12.0, follow_redirects=True) as client:
+    # No automatic redirects — avoids SSRF via redirect chains
+    async with httpx.AsyncClient(
+        headers=headers, timeout=12.0, follow_redirects=False
+    ) as client:
         for url in urls:
+            if not is_safe_http_url(url):
+                continue
             try:
                 response = await client.get(url)
                 if response.status_code >= 400:
@@ -167,14 +173,19 @@ async def discover_hunter(
     if not api_key:
         return hit
 
-    headers = {"User-Agent": USER_AGENT}
+    headers = {"User-Agent": USER_AGENT, "Authorization": f"Bearer {api_key}"}
     async with httpx.AsyncClient(headers=headers, timeout=20.0) as client:
         if domain:
             try:
                 response = await client.get(
                     "https://api.hunter.io/v2/domain-search",
-                    params={"domain": domain, "api_key": api_key, "limit": 20},
+                    params={"domain": domain, "limit": 20},
                 )
+                if response.status_code in {401, 403}:
+                    response = await client.get(
+                        "https://api.hunter.io/v2/domain-search",
+                        params={"domain": domain, "api_key": api_key, "limit": 20},
+                    )
                 if response.status_code < 400:
                     data = response.json().get("data") or {}
                     pattern = data.get("pattern")
@@ -195,7 +206,6 @@ async def discover_hunter(
             if first:
                 params: dict[str, str] = {
                     "domain": domain,
-                    "api_key": api_key,
                     "first_name": first,
                 }
                 if last:
@@ -205,6 +215,12 @@ async def discover_hunter(
                         "https://api.hunter.io/v2/email-finder",
                         params=params,
                     )
+                    if response.status_code in {401, 403}:
+                        params_with_key = {**params, "api_key": api_key}
+                        response = await client.get(
+                            "https://api.hunter.io/v2/email-finder",
+                            params=params_with_key,
+                        )
                     if response.status_code < 400:
                         data = response.json().get("data") or {}
                         email = (data.get("email") or "").lower()

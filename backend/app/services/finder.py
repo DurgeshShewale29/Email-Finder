@@ -95,8 +95,25 @@ def _classify_email_kind(
     return "other"
 
 
-# Verify only the top patterns (saves API credits); still list ALL candidates.
-_MAX_PATTERN_VERIFY = 6
+async def _verify_with_budget(
+    email: str,
+    *,
+    budget: dict[str, int],
+    found_on_page: bool,
+    pattern_rank: int | None,
+    public_sources: int,
+) -> object | None:
+    """Run verify_email if under per-request budget; otherwise return None."""
+    if budget["used"] >= budget["max"]:
+        return None
+    budget["used"] += 1
+    return await verify_email(
+        email,
+        check_smtp=True,
+        found_on_page=found_on_page,
+        pattern_rank=pattern_rank,
+        public_sources=public_sources,
+    )
 
 
 async def _add_named_role_patterns(
@@ -110,6 +127,8 @@ async def _add_named_role_patterns(
     page_emails: set[str],
     public_email_sources: dict[str, int],
     verify_smtp: bool,
+    budget: dict[str, int],
+    max_pattern_verify: int,
 ) -> None:
     """Guess ALL person@company patterns for a named CEO/HR contact."""
     candidates = prefer_pattern(generate_email_candidates(full_name, domain), preferred)
@@ -130,15 +149,17 @@ async def _add_named_role_patterns(
 
         found_on_page = email in page_emails
         pub_count = public_email_sources.get(email, 0)
-        should_verify = verify_smtp and rank < _MAX_PATTERN_VERIFY
+        should_verify = verify_smtp and rank < max_pattern_verify
+        verified = None
         if should_verify:
-            verified = await verify_email(
+            verified = await _verify_with_budget(
                 email,
-                check_smtp=True,
+                budget=budget,
                 found_on_page=found_on_page,
                 pattern_rank=rank,
                 public_sources=pub_count,
             )
+        if verified is not None:
             email_map[email] = ContactHit(
                 value=verified.email,
                 type="email",
@@ -157,7 +178,7 @@ async def _add_named_role_patterns(
             if found_on_page:
                 base += 20.0
             notes = [note]
-            if verify_smtp and rank >= _MAX_PATTERN_VERIFY:
+            if verify_smtp and (rank >= max_pattern_verify or budget["used"] >= budget["max"]):
                 notes.insert(0, "Listed as possible pattern; not mailbox-verified (lower rank)")
             elif not verify_smtp:
                 notes.insert(0, "Mailbox verification disabled")
@@ -521,6 +542,12 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
     ceo_name = payload.ceo_name.strip() if payload.ceo_name else None
     hr_name = payload.hr_name.strip() if payload.hr_name else None
 
+    verify_budget = {
+        "used": 0,
+        "max": max(1, settings.max_verifications_per_find),
+    }
+    max_pattern_verify = max(1, settings.max_pattern_verify)
+
     # --- Pattern generation for personal + named CEO/HR emails ---
     preferred: str | None = None
     if domain and is_company_mail_domain(domain):
@@ -541,15 +568,17 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
 
             found_on_page = email in page_emails
             pub_count = public_email_sources.get(email, 0)
-            should_verify = payload.verify_smtp and rank < _MAX_PATTERN_VERIFY
+            should_verify = payload.verify_smtp and rank < max_pattern_verify
+            verified = None
             if should_verify:
-                verified = await verify_email(
+                verified = await _verify_with_budget(
                     email,
-                    check_smtp=True,
+                    budget=verify_budget,
                     found_on_page=found_on_page,
                     pattern_rank=rank,
                     public_sources=pub_count,
                 )
+            if verified is not None:
                 hit = ContactHit(
                     value=verified.email,
                     type="email",
@@ -569,7 +598,10 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 if found_on_page:
                     base += 20.0
                 notes = [f"Personal candidate for {person_name} at {domain}"]
-                if payload.verify_smtp and rank >= _MAX_PATTERN_VERIFY:
+                if payload.verify_smtp and (
+                    rank >= max_pattern_verify
+                    or verify_budget["used"] >= verify_budget["max"]
+                ):
                     notes.insert(
                         0,
                         "Listed as possible pattern; not mailbox-verified (lower rank)",
@@ -615,6 +647,8 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 page_emails=page_emails,
                 public_email_sources=public_email_sources,
                 verify_smtp=payload.verify_smtp,
+                budget=verify_budget,
+                max_pattern_verify=max_pattern_verify,
             )
         if hr_name:
             await _add_named_role_patterns(
@@ -627,6 +661,8 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                 page_emails=page_emails,
                 public_email_sources=public_email_sources,
                 verify_smtp=payload.verify_smtp,
+                budget=verify_budget,
+                max_pattern_verify=max_pattern_verify,
             )
 
     # --- Verify discovered emails (skip already-verified patterns) ---
@@ -654,13 +690,19 @@ async def find_contacts(payload: FindRequest) -> FindResponse:
                     local = email.split("@", 1)[0].split("+", 1)[0]
                     if local not in verify_role_locals:
                         continue
-            verified = await verify_email(
+            if verify_budget["used"] >= verify_budget["max"]:
+                if "Verification budget reached for this request" not in hit.notes:
+                    hit.notes.append("Verification budget reached for this request")
+                continue
+            verified = await _verify_with_budget(
                 email,
-                check_smtp=True,
+                budget=verify_budget,
                 found_on_page=email in page_emails,
+                pattern_rank=None,
                 public_sources=public_email_sources.get(email, 0),
             )
-            _apply_verification(hit, verified)
+            if verified is not None:
+                _apply_verification(hit, verified)
 
     # Classify + drop registrar WHOIS noise from primary results
     for email, hit in list(email_map.items()):

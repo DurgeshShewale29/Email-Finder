@@ -232,12 +232,14 @@ def score_result(
         status = VerificationStatus.CATCH_ALL
         confidence = 55.0 + (25.0 if found_on_page else 0.0)
         notes.append("Domain is catch-all; mailbox not uniquely confirmed")
-    elif smtp_accepted is True and is_catch_all is None:
-        # Successful RCPT with unknown catch-all is still a strong positive signal
-        status = VerificationStatus.VALID
-        confidence = max(confidence, 85.0)
-        notes.append("SMTP accepted; catch-all status unknown")
-    elif smtp_accepted is False:
+    elif smtp_accepted is True and is_catch_all is None and api_status is None:
+        # Do not treat as confirmed valid — catch-all domains often accept any RCPT
+        status = VerificationStatus.UNKNOWN
+        confidence = max(confidence, 62.0)
+        notes.append(
+            "SMTP accepted but catch-all status unknown — not marked valid"
+        )
+    elif smtp_accepted is False and api_status is None:
         status = VerificationStatus.INVALID
         confidence = 8.0 if not found_on_page else 25.0
         notes.append("SMTP rejected mailbox")
@@ -250,6 +252,10 @@ def score_result(
             else:
                 confidence = max(confidence, api_confidence)
         notes.append("Used external verification API fallback")
+    elif smtp_accepted is False:
+        status = VerificationStatus.INVALID
+        confidence = 8.0 if not found_on_page else 25.0
+        notes.append("SMTP rejected mailbox")
     else:
         status = VerificationStatus.UNKNOWN
         confidence = 45.0 + (30.0 if found_on_page else 0.0)
@@ -325,6 +331,7 @@ async def verify_email(
                 probe.connection_blocked
                 or smtp_accepted is None
                 or (smtp_accepted is True and is_catch_all is True)
+                or (smtp_accepted is True and is_catch_all is None)
             )
         )
         if need_api:

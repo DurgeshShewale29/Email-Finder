@@ -86,12 +86,20 @@ async def verify_via_api(email: str) -> ApiVerifyResult | None:
     assert api_key is not None
 
     try:
+        # Prefer Authorization header so api_key is less likely to appear in access logs
         async with httpx.AsyncClient(timeout=20.0) as client:
             if provider == "emailable":
                 response = await client.get(
                     "https://api.emailable.com/v1/verify",
-                    params={"email": email, "api_key": api_key},
+                    params={"email": email},
+                    headers={"Authorization": api_key},
                 )
+                # Fallback to query param if header-only auth is rejected
+                if response.status_code in {401, 403}:
+                    response = await client.get(
+                        "https://api.emailable.com/v1/verify",
+                        params={"email": email, "api_key": api_key},
+                    )
                 if response.status_code >= 400:
                     return ApiVerifyResult(
                         VerificationStatus.UNKNOWN,
@@ -110,8 +118,14 @@ async def verify_via_api(email: str) -> ApiVerifyResult | None:
             if provider == "abstract":
                 response = await client.get(
                     "https://emailvalidation.abstractapi.com/v1/",
-                    params={"api_key": api_key, "email": email},
+                    params={"email": email},
+                    headers={"Authorization": api_key},
                 )
+                if response.status_code in {401, 403}:
+                    response = await client.get(
+                        "https://emailvalidation.abstractapi.com/v1/",
+                        params={"api_key": api_key, "email": email},
+                    )
                 if response.status_code >= 400:
                     return ApiVerifyResult(
                         VerificationStatus.UNKNOWN,
