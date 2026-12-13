@@ -1,8 +1,18 @@
 import type { FindRequest, FindResponse, HealthResponse } from './types'
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? ''
+const RENDER_API = 'https://email-finder-au9a.onrender.com'
+const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/$/, '')
 const API_KEY = import.meta.env.VITE_API_KEY ?? ''
 const DEFAULT_TIMEOUT_MS = 90_000
+
+/** Local Vite can use empty base (proxy). Hosted UI must hit Render. */
+export function resolveApiBase(): string {
+  if (API_BASE) return API_BASE
+  if (typeof window === 'undefined') return RENDER_API
+  const host = window.location.hostname
+  if (host === 'localhost' || host === '127.0.0.1') return ''
+  return RENDER_API
+}
 
 function apiHeaders(json = false): HeadersInit {
   const headers: Record<string, string> = {}
@@ -48,7 +58,8 @@ function parseErrorDetail(data: unknown, fallback: string): string {
 }
 
 export async function findContacts(payload: FindRequest): Promise<FindResponse> {
-  const response = await fetchWithTimeout(`${API_BASE}/api/find`, {
+  const base = resolveApiBase()
+  const response = await fetchWithTimeout(`${base}/api/find`, {
     method: 'POST',
     headers: apiHeaders(true),
     body: JSON.stringify(payload),
@@ -75,10 +86,11 @@ export async function findContacts(payload: FindRequest): Promise<FindResponse> 
 
 export async function fetchHealth(): Promise<HealthResponse | null> {
   try {
+    const base = resolveApiBase()
     const response = await fetchWithTimeout(
-      `${API_BASE}/api/health`,
+      `${base}/api/health`,
       { headers: apiHeaders() },
-      20_000,
+      45_000,
     )
     if (!response.ok) return null
     return response.json()

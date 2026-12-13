@@ -141,7 +141,7 @@ export default function App() {
       setHealthError(
         data
           ? null
-          : 'API unreachable — check Render URL / CORS / cold start, then refresh.',
+          : 'API unreachable — on Vercel set VITE_API_BASE to your Render URL, redeploy, wait for Render wake-up, then refresh.',
       )
     })
   }, [])
@@ -176,7 +176,7 @@ export default function App() {
       <header className="hero">
         <div className="brand">
           <span className="brand-mark" aria-hidden />
-          SignalFind
+          Email Finder
         </div>
         <h1>Find a person&apos;s work email at their company.</h1>
         <p>

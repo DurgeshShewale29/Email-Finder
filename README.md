@@ -1,137 +1,166 @@
-# SignalFind — Email & Contact Finder
+# Email Finder
 
-Find emails and phone numbers from a **company website**, **LinkedIn profile**, or **Instagram profile**, then raise accuracy with:
+Find **work emails and phone numbers** for a person at a company — from a website, LinkedIn, Instagram, or just a name + domain.
 
-1. Page extraction  
-2. **Public web discovery**  
-3. Pattern inference from person name + domain  
-4. **MX + SMTP verification** with optional **API fallback** when port 25 is blocked  
+The product does **not** stop at page scraping. It combines discovery, pattern guessing, and mailbox verification, then groups results so a person’s email is never confused with a company inbox.
 
-## How accuracy works
+---
 
-| Layer | What it does |
-|--------|----------------|
-| Extract | Crawl contact/about/team pages; parse `mailto:`, `tel:`, obfuscated emails |
-| Public search | DuckDuckGo + fetch top result pages for `@"domain"` / name matches |
-| Infer | Generate `first.last@`, `flast@`, etc.; prefer patterns seen on-site |
-| Verify | Syntax → MX → SMTP `RCPT TO` → catch-all check → confidence score |
-| API fallback | Emailable or Abstract API when SMTP is blocked/inconclusive |
+## What it does
+
+| Goal | How |
+|------|-----|
+| Find **person @ company** | Crawl + public search; if not published, generate common patterns (`first.last@`, `flast@`, …) and verify |
+| Guess **CEO / HR** | Title inboxes (`ceo@`, `hr@`, …) plus optional named CEO/HR pattern lists |
+| Separate **company roles** | `info@`, `sales@`, `careers@`, etc. listed apart from the person |
+| Raise accuracy | MX + SMTP checks, catch-all detection, optional Emailable/Abstract API when SMTP is blocked |
+
+### Result categories
+
+| Section | Meaning |
+|---------|---------|
+| **Personal** | Candidates for the employee you looked up |
+| **CEO** | Leadership title inboxes + named CEO guesses |
+| **HR** | HR/talent title inboxes + named HR guesses |
+| **Company** | Other role inboxes |
+| **Other** | Off-domain / unclassified |
+| **Phones** | Numbers found on public pages |
+
+### Verification statuses
 
 | Status | Meaning |
 |--------|---------|
-| `valid` | Mailbox confirmed (SMTP or API) and not catch-all |
-| `catch_all` | Domain accepts any mailbox; weaker confidence unless also found publicly |
-| `risky` | Deliverable but role-based (`info@`, `sales@`, …) |
-| `unknown` | Inconclusive (includes SMTP accept when catch-all status is unknown) |
-| `invalid` | Bad syntax, no MX, or rejected |
+| `valid` | Mailbox confirmed and not catch-all |
+| `catch_all` | Domain accepts any address |
+| `risky` | Likely deliverable but role-based |
+| `unknown` | Inconclusive |
+| `invalid` | Rejected / no MX / bad syntax |
 
-### LinkedIn / Instagram
+Invalid and unverified candidates stay visible so you can see what was tried.
 
-These platforms often block scrapers. Best workflow:
+---
 
-1. Paste the profile URL  
-2. Enter **full name** + **company domain** (or company name)  
-3. SignalFind still runs pattern generation + public search + verification  
+## Architecture
 
-You can also search with **name + company only** (no URL).
+```mermaid
+flowchart TB
+  subgraph Clients
+    WEB[Web UI<br/>Vite + React]
+    EXT[Chrome extension<br/>MV3 popup]
+  end
 
-## Result categories
+  subgraph API["Backend — FastAPI"]
+    MAIN[main.py<br/>CORS · rate limit · auth]
+    FIND[finder.py<br/>orchestration]
+    MAIN --> FIND
+  end
 
-Results are split so company inboxes are never confused with a person:
+  subgraph Discover["Discovery"]
+    CRAWL[crawler + extractors]
+    SOCIAL[social LinkedIn / Instagram]
+    PUBLIC[public_sources<br/>DuckDuckGo]
+    EXTRA[extra_sources<br/>RDAP · sitemap · Hunter · roles]
+  end
 
-| Section | What it contains |
-|--------|-------------------|
-| **Personal** | Pattern guesses for the employee you looked up (`person@company`) |
-| **CEO** | Title inboxes (`ceo@`, `founder@`) plus named CEO pattern guesses if you enter a CEO name |
-| **HR** | Title inboxes (`hr@`, `humanresources@`, `talent@`) plus named HR pattern guesses |
-| **Company** | Other role inboxes (`info@`, `sales@`, `careers@`, …) |
-| **Other** | Off-domain / unclassified emails |
+  subgraph Infer["Inference"]
+    PAT[patterns.py<br/>name → email candidates]
+  end
 
-Optional form fields: **CEO name** and **HR name** generate full person@company pattern lists for those roles.
+  subgraph Verify["Verification"]
+    SMTP[verifier.py<br/>MX · SMTP · catch-all]
+    APIV[api_verifier.py<br/>Emailable / Abstract]
+    SMTP --> APIV
+  end
 
-## Quick start
+  WEB -->|POST /api/find| MAIN
+  EXT -->|POST /api/find| MAIN
 
-### Backend
+  FIND --> CRAWL
+  FIND --> SOCIAL
+  FIND --> PUBLIC
+  FIND --> EXTRA
+  FIND --> PAT
+  FIND --> SMTP
 
-```bash
-cd backend
-python -m venv .venv
-# Windows:
-.\.venv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env
-# or: .\run.ps1
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8004
+  FIND -->|personal · CEO · HR · company| OUT[FindResponse]
 ```
 
-### Frontend
+### Pipeline (one search)
 
-```bash
-cd frontend
-npm install
-cp .env.example .env
-npm run dev
+```mermaid
+sequenceDiagram
+  participant U as UI / Extension
+  participant A as FastAPI
+  participant D as Discovery
+  participant P as Patterns
+  participant V as Verifier
+
+  U->>A: POST /api/find (name, domain, optional CEO/HR)
+  A->>D: Crawl site · public search · social · WHOIS/sitemap/roles
+  D-->>A: Found emails / phones
+  A->>P: Generate person + CEO + HR candidates
+  P-->>A: Full pattern lists
+  A->>V: Verify top candidates (budgeted)
+  V-->>A: status + confidence
+  A-->>U: Grouped results (personal / CEO / HR / company / phones)
 ```
 
-- App: http://127.0.0.1:5173  
-- API docs: http://127.0.0.1:8004/docs  
-- Health: http://127.0.0.1:8004/api/health  
+---
 
-## Deploy (Render)
+## Repository layout
 
-Use `render.yaml` or create a **Web Service** with:
-
-- Root: `backend`
-- Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-
-Set at least:
-
-```env
-EMAIL_VERIFIER_PROVIDER=emailable
-EMAIL_VERIFIER_API_KEY=...
-TRUST_PROXY=true
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://your-frontend.example
+```
+Email-Finder/
+├── backend/                 # FastAPI API
+│   ├── app/
+│   │   ├── main.py          # HTTP routes, CORS, rate limits
+│   │   ├── config.py        # Settings
+│   │   ├── models/          # Request / response schemas
+│   │   └── services/
+│   │       ├── finder.py        # Orchestration + result bucketing
+│   │       ├── crawler.py       # Website crawl
+│   │       ├── extractors.py    # Emails / phones from HTML
+│   │       ├── patterns.py      # Name → email patterns
+│   │       ├── verifier.py      # MX / SMTP / scoring
+│   │       ├── api_verifier.py  # Emailable / Abstract
+│   │       ├── social.py        # LinkedIn / Instagram
+│   │       ├── public_sources.py
+│   │       ├── extra_sources.py # RDAP, sitemap, Hunter, roles
+│   │       └── net_safety.py    # SSRF-safe fetching
+│   └── requirements.txt
+├── frontend/                # Vite + React web UI
+├── extension/               # Chrome MV3 extension
+└── render.yaml              # Render web service blueprint
 ```
 
-Optional hardening: `API_ACCESS_KEY=...` then set matching `VITE_API_KEY` in the frontend.
+---
 
-Point the UI with `VITE_API_BASE=https://your-api.onrender.com`.
+## Clients
 
-## Optional API keys
+| Client | Role |
+|--------|------|
+| **Web UI** (`frontend/`) | Full form: person, company, CEO/HR, verification toggles, skeleton loading |
+| **Chrome extension** (`extension/`) | Toolbar popup; can prefill from LinkedIn; same API |
 
-Edit `backend/.env`:
+Typical hosting split:
 
-```env
-EMAIL_VERIFIER_PROVIDER=emailable
-EMAIL_VERIFIER_API_KEY=your_emailable_key
+- **API** → Render (Python / Uvicorn)
+- **Web UI** → Vercel (static Vite build) *or* local `npm run dev`
+- **Extension** → Load unpacked (or Chrome Web Store later)
 
-# Optional but strong for company email discovery (50 free credits/month)
-HUNTER_API_KEY=your_hunter_key
+---
 
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-API_ACCESS_KEY=
-TRUST_PROXY=false
-```
+## API surface
 
-- Emailable / Abstract — mailbox verification when SMTP port 25 is blocked  
-- Hunter.io — domain search + person email finder (best for companies that hide emails on-site)  
-- `CORS_ORIGINS` — required for browser UI talking to a hosted API  
-- `API_ACCESS_KEY` — optional shared secret for `/api/find` and `/api/verify`  
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/` | Service links |
+| `GET` | `/api/health` | Status, version, verifier name |
+| `POST` | `/api/find` | Full discovery + verify + grouped results |
+| `POST` | `/api/verify` | Single-email check |
+| `GET` | `/docs` | OpenAPI (Swagger) |
 
-### Discovery channels now used
-
-1. Website crawl (contact/about/team/press/…)  
-2. Public web search (`@"domain"`, GitHub/PDF/site queries)  
-3. RDAP/WHOIS contacts  
-4. Sitemap + PDF/press pages  
-5. Role inboxes (`info@`, `press@`, …)  
-6. Name-pattern inference + SMTP/API verify  
-7. Optional Hunter domain/email finder  
-8. Invalid candidates are still shown (not hidden)  
-
-## API
-
-### `POST /api/find`
+### Example `POST /api/find`
 
 ```json
 {
@@ -147,30 +176,57 @@ TRUST_PROXY=false
 }
 ```
 
-`url` can be omitted if `full_name` + (`company_domain` or `company_name`) are provided.  
-`ceo_name` / `hr_name` are optional.
+`url` is optional when `full_name` + company domain/name are provided.
 
-If `API_ACCESS_KEY` is set on the server, send header `X-API-Key: <key>` (or `Authorization: Bearer <key>`).
+---
 
-### `POST /api/verify`
+## Discovery channels
 
-```json
-{
-  "email": "jane.doe@acme.com",
-  "check_smtp": true
-}
+1. Website crawl (contact / about / team / press …)
+2. Public web search
+3. LinkedIn / Instagram public HTML (often blocked — name + domain still works)
+4. RDAP / WHOIS contacts (noise filtered)
+5. Sitemap + PDF / press pages
+6. Role inbox guesses
+7. Name-pattern inference
+8. Optional Hunter.io domain / person finder
+9. Mailbox verification (SMTP and/or API)
+
+---
+
+## Safety & limits
+
+- SSRF-aware URL fetching for crawl and public pages  
+- Per-IP rate limits on find/verify  
+- Cap on mailbox checks per request  
+- Optional shared API key for protected deployments  
+- Designed for legitimate B2B use of public information — respect site ToS and privacy law  
+
+---
+
+## Quick start (local)
+
+**API**
+
+```bash
+cd backend
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8004
 ```
 
-### Limits (defaults)
+**Web UI**
 
-| Control | Default |
-|--------|---------|
-| `/api/find` rate limit | 10 / minute / IP |
-| `/api/verify` rate limit | 20 / minute / IP |
-| Max mailbox checks per find | 20 (`MAX_VERIFICATIONS_PER_FIND`) |
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
-On Render set `TRUST_PROXY=true` so rate limits use `X-Forwarded-For`.
+- UI: http://127.0.0.1:5173  
+- API docs: http://127.0.0.1:8004/docs  
 
-## Responsible use
+**Chrome extension:** `chrome://extensions` → Developer mode → Load unpacked → `extension/`
 
-Use for legitimate B2B outreach on publicly available information. Respect website terms, privacy laws (GDPR/CCPA), and platform ToS.
+Configuration details live in `backend/.env.example`, `frontend/.env.example`, and `extension/README.md`.
